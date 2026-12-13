@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Digital Twin KIPP IKN</title>
+<link href="https://cesium.com/downloads/cesiumjs/releases/1.123/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+<script src="https://cesium.com/downloads/cesiumjs/releases/1.123/Build/Cesium/Cesium.js"></script>
+<style>
+  html, body { margin:0; height:100%; font-family: system-ui, "Segoe UI", sans-serif; }
+  #app { width:100%; height:100%; }
+  .panel { position:absolute; z-index:5; background:rgba(18,28,24,.88); color:#eef3ef;
+           border-radius:8px; padding:12px 14px; font-size:13px; line-height:1.5; }
+  #layers { top:12px; left:12px; min-width:170px; }
+  #hud { bottom:48px; right:12px; width:250px; }
+  .panel h3 { margin:0 0 6px; font-size:14px; }
+  .panel label { display:block; cursor:pointer; }
+  .row { display:flex; justify-content:space-between; gap:12px; }
+  .badge { display:inline-block; padding:1px 8px; border-radius:10px; color:#111; font-weight:600; }
+  .muted { color:#9fb3a8; font-size:12px; }
+  hr { border:0; border-top:1px solid rgba(255,255,255,.15); margin:8px 0; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<div id="layers" class="panel">
+  <h3>Layer</h3>
+  <label><input type="checkbox" id="chkOrtho" checked> Orthophoto</label>
+  <label><input type="checkbox" id="chkTerrain" checked> Terrain DTM</label>
+  <label><input type="checkbox" id="chkBangunan" checked> Bangunan LOD1</label>
+  <label><input type="checkbox" id="chkIndikator" checked> Indikator udara</label>
+</div>
+
+<div id="hud" class="panel">
+  <h3>Kondisi lingkungan</h3>
+  <div class="row"><span>Indeks udara (US AQI)</span><span id="aqi" class="badge">…</span></div>
+  <div class="row"><span>PM2.5</span><span id="pm25">…</span></div>
+  <div class="row"><span>PM10</span><span id="pm10">…</span></div>
+  <div class="row"><span>NO₂</span><span id="no2">…</span></div>
+  <hr>
+  <div class="row"><span>Suhu udara</span><span id="tmp">…</span></div>
+  <div class="row"><span>Kelembapan</span><span id="rh">…</span></div>
+  <div class="row"><span>Angin</span><span id="wnd">…</span></div>
+  <div class="row"><span>Curah hujan</span><span id="rain">…</span></div>
+  <hr>
+  <div class="row"><span>Kecepatan lalu lintas</span><span id="spd">…</span></div>
+  <div class="row"><span>Kecepatan bebas hambatan</span><span id="ff">…</span></div>
+  <div class="row"><span>Indeks kepadatan</span><span id="cong">…</span></div>
+  <hr>
+  <div class="muted" id="upd">Memuat data…</div>
+</div>
+
+<script>
+// ===== KONFIGURASI =====
+// Token dibatasi ke localhost:8000 dan aset terrain/ortho. Jangan unggah ke repositori publik tanpa pembatasan.
+Cesium.Ion.defaultAccessToken = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJub25jZSI6IjUzSkFacFBaMkV5MWxxVzYiLCJqdGkiOiJjMjMzNDJiMC0xNGMyLTQzYjAtOTE2MS02NzNkOTMwZmVjZGMiLCJpZCI6NTY2Njc0LCJzdWIiOiJOYWZpYXoiLCJpc3MiOiJodHRwczovL2FwaS5jZXNpdW0uY29tIiwiYXVkIjoiRGlnaXRhbCBUd2luIElLTiIsImlhdCI6MTc5NzA1MjQ1Nn0.0PZ9OXQEJgb7ULH2AJM2t7qnkce02RZTx9ZCXgIO8iI';
+const TERRAIN_ID = 6253791;
+const ORTHO_ID   = 6253767;
+const TOMTOM_KEY = 'O817BCRtD89EzbikZchaT4ijFoJx0jVk';
+const TT_ZOOM = 22;   // zoom 22 = semua kelas jalan (zoom kecil hanya jalan besar)
+const T_LAT = -0.973028, T_LON = 116.70883;   // titik di jalan untuk TomTom
+const LAT = -0.968, LON = 116.703;       // perkiraan pusat area
+const REFRESH_MS = 10 * 60 * 1000;       // 10 menit
+
+// ===== VIEWER =====
+const viewer = new Cesium.Viewer('app', {
+  baseLayer: new Cesium.ImageryLayer(new Cesium.OpenStreetMapImageryProvider({ url: 'https://tile.openstreetmap.org/', maximumLevel: 19 })),
+  terrain: new Cesium.Terrain(Cesium.CesiumTerrainProvider.fromIonAssetId(TERRAIN_ID)),
+  geocoder: false, baseLayerPicker: false, timeline: false, animation: false
+});
+viewer.scene.globe.depthTestAgainstTerrain = true;
+
+const ortho = Cesium.ImageryLayer.fromProviderAsync(Cesium.IonImageryProvider.fromAssetId(ORTHO_ID));
+viewer.imageryLayers.add(ortho);
+
+viewer.camera.flyTo({
+  destination: Cesium.Cartesian3.fromDegrees(LON, LAT - 0.012, 1800),
+  orientation: { heading: 0, pitch: Cesium.Math.toRadians(-40) }
+});
+
+// ===== BANGUNAN LOD1 =====
+let bangunan;
+Cesium.GeoJsonDataSource.load('data/bangunan.geojson').then(ds => {
+  bangunan = ds;
+  viewer.dataSources.add(ds);
+  ds.entities.values.forEach(e => {
+    if (!e.polygon) return;
+    const h = e.properties.tinggi ? e.properties.tinggi.getValue() : 5;
+    e.polygon.height = 0;
+    e.polygon.heightReference = Cesium.HeightReference.CLAMP_TO_GROUND;
+    e.polygon.extrudedHeight = h;
+    e.polygon.extrudedHeightReference = Cesium.HeightReference.RELATIVE_TO_GROUND;
+    e.polygon.material = Cesium.Color.fromCssColorString('#e8924a').withAlpha(0.92);
+    e.polygon.outline = false;
+    e.name = e.properties.nama ? e.properties.nama.getValue() : 'Bangunan';
+    const pv = k => (e.properties[k] ? e.properties[k].getValue() : '-');
+    e.description = `<table class="cesium-infoBox-defaultTable"><tbody>
+      <tr><th>ID</th><td>${pv('id')}</td></tr>
+      <tr><th>Nama</th><td>${pv('nama')}</td></tr>
+      <tr><th>Jenis</th><td>${pv('jenis')}</td></tr>
+      <tr><th>Tinggi</th><td>${pv('tinggi')} m</td></tr></tbody></table>`;
+  });
+}).catch(err => console.error('Gagal memuat bangunan.geojson. Pastikan file ada di folder data/ dan server berjalan.', err));
+
+// ===== INDIKATOR 3D =====
+const indikator = viewer.entities.add({
+  position: Cesium.Cartesian3.fromDegrees(LON, LAT, 120),
+  label: {
+    text: 'AQI …', font: 'bold 20px sans-serif', showBackground: true,
+    backgroundColor: Cesium.Color.GRAY, fillColor: Cesium.Color.BLACK,
+    disableDepthTestDistance: Number.POSITIVE_INFINITY
+  },
+  point: { pixelSize: 14, color: Cesium.Color.GRAY, disableDepthTestDistance: Number.POSITIVE_INFINITY }
+});
+
+function warnaAqi(v) {
+  if (v <= 50)  return ['#4cc36b', 'Baik'];
+  if (v <= 100) return ['#f0d43a', 'Sedang'];
+  if (v <= 150) return ['#f29a3a', 'Tidak sehat (sensitif)'];
+  if (v <= 200) return ['#e5533d', 'Tidak sehat'];
+  return ['#a05cc8', 'Sangat tidak sehat'];
+}
+
+// ===== API =====
+async function ambilUdara() {
+  const u = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${LAT}&longitude=${LON}&current=pm2_5,pm10,nitrogen_dioxide,us_aqi&timezone=auto`;
+  const r = await fetch(u);
+  if (!r.ok) throw new Error('Open-Meteo ' + r.status);
+  return (await r.json()).current;
+}
+let titikTraffic = null;   // titik yang berhasil, diingat untuk refresh berikutnya
+async function ambilTraffic() {
+  if (TOMTOM_KEY === 'ISI_KEY_TOMTOM') return null;
+  const kandidat = titikTraffic ? [titikTraffic] : [[T_LAT, T_LON]];
+  if (!titikTraffic) {
+    for (const dLat of [0, 0.002, -0.002])
+      for (const dLon of [0, 0.002, -0.002])
+        kandidat.push([T_LAT + dLat, T_LON + dLon]);
+  }
+  let status = 0;
+  for (const [la, lo] of kandidat) {
+    const u = `https://api.tomtom.com/traffic/services/4/flowSegmentData/absolute/${TT_ZOOM}/json?point=${la},${lo}&key=${TOMTOM_KEY}`;
+    const r = await fetch(u);
+    status = r.status;
+    if (r.ok) { titikTraffic = [la, lo]; return (await r.json()).flowSegmentData; }
+    if (r.status !== 400 && r.status !== 404) break;   // 403/429 dst: bukan soal titik
+  }
+  titikTraffic = null;
+  throw new Error('TomTom ' + status);
+}
+async function ambilCuaca() {
+  const u = `https://api.open-meteo.com/v1/forecast?latitude=${LAT}&longitude=${LON}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m,precipitation&timezone=auto`;
+  const r = await fetch(u);
+  if (!r.ok) throw new Error('Open-Meteo cuaca ' + r.status);
+  return (await r.json()).current;
+}
+
+const $ = id => document.getElementById(id);
+async function refresh() {
+  const [u, t, w] = await Promise.allSettled([ambilUdara(), ambilTraffic(), ambilCuaca()]);
+  if (u.status === 'fulfilled') {
+    const d = u.value, [c, ket] = warnaAqi(d.us_aqi);
+    $('aqi').textContent = d.us_aqi + ' · ' + ket;
+    $('aqi').style.background = c;
+    $('pm25').textContent = d.pm2_5 + ' µg/m³';
+    $('pm10').textContent = d.pm10 + ' µg/m³';
+    $('no2').textContent = d.nitrogen_dioxide + ' µg/m³';
+    indikator.label.text = 'AQI ' + d.us_aqi;
+    indikator.label.backgroundColor = Cesium.Color.fromCssColorString(c);
+    indikator.point.color = Cesium.Color.fromCssColorString(c);
+  } else { $('aqi').textContent = 'gagal'; console.error(u.reason); }
+
+  if (t.status === 'fulfilled' && t.value) {
+    const f = t.value;
+    $('spd').textContent = f.currentSpeed + ' km/jam';
+    $('ff').textContent = f.freeFlowSpeed + ' km/jam';
+    $('cong').textContent = Math.round((1 - f.currentSpeed / f.freeFlowSpeed) * 100) + '%';
+  } else if (t.status === 'fulfilled') {
+    ['spd','ff','cong'].forEach(i => $(i).textContent = 'isi key TomTom');
+  } else { ['spd','ff','cong'].forEach(i => $(i).textContent = 'gagal'); console.error(t.reason); }
+
+  if (w.status === 'fulfilled') {
+    const c = w.value;
+    $('tmp').textContent = c.temperature_2m + ' °C';
+    $('rh').textContent = c.relative_humidity_2m + ' %';
+    $('wnd').textContent = c.wind_speed_10m + ' km/jam, ' + c.wind_direction_10m + '°';
+    $('rain').textContent = c.precipitation + ' mm';
+  } else { ['tmp','rh','wnd','rain'].forEach(i => $(i).textContent = 'gagal'); console.error(w.reason); }
+
+  $('upd').textContent = 'Diperbarui ' + new Date().toLocaleTimeString('id-ID') + ' · tiap 10 menit';
+}
+refresh();
+setInterval(refresh, REFRESH_MS);
+
+// ===== LAYER CONTROL =====
+$('chkOrtho').onchange = e => ortho.show = e.target.checked;
+$('chkBangunan').onchange = e => { if (bangunan) bangunan.show = e.target.checked; };
+$('chkIndikator').onchange = e => indikator.show = e.target.checked;
+$('chkTerrain').onchange = e => viewer.scene.setTerrain(e.target.checked
+  ? new Cesium.Terrain(Cesium.CesiumTerrainProvider.fromIonAssetId(TERRAIN_ID))
+  : new Cesium.Terrain(Promise.resolve(new Cesium.EllipsoidTerrainProvider())));
+</script>
+</body>
+</html>
