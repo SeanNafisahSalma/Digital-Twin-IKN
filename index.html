@@ -81,7 +81,7 @@ viewer.camera.flyTo({
 
 // ===== BANGUNAN LOD1 =====
 let bangunan;
-Cesium.GeoJsonDataSource.load('data/bangunann.geojson').then(ds => {
+Cesium.GeoJsonDataSource.load('data/bangunan.geojson').then(ds => {
   bangunan = ds;
   viewer.dataSources.add(ds);
   ds.entities.values.forEach(e => {
