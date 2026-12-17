@@ -20,7 +20,6 @@
   i.sw { width:10px; height:10px; border-radius:2px; display:inline-block; }
   button { margin-top:8px; width:100%; padding:5px; background:#243a41; color:var(--ink); border:1px solid var(--line); border-radius:6px; cursor:pointer; }
   .tag { padding:0 8px; border-radius:10px; color:#111; font-weight:600; font-size:11px; }
-  #env { top:12px; right:12px; width:250px; max-height:calc(100% - 24px); overflow:auto; }
   .panel h2 { margin:0 0 6px; font-size:14px; font-weight:650; }
   .panel label { display:flex; gap:8px; align-items:center; cursor:pointer; padding:2px 0; }
   .group { margin-top:10px; padding-top:8px; border-top:1px solid var(--line); }
@@ -31,7 +30,16 @@
   .aqi { display:inline-block; padding:0 8px; border-radius:10px; color:#111; font-weight:600; }
   select { width:100%; margin-top:2px; background:#243a41; color:var(--ink); border:1px solid var(--line); border-radius:6px; padding:3px; }
   #tip { display:none; pointer-events:none; padding:6px 10px; font-size:12px; white-space:nowrap; }
-  @media (max-width:640px){ #env{ top:auto; bottom:12px; width:auto; left:12px; right:12px; max-height:40%; } }
+
+  /* Panel lingkungan: kanan bawah, bisa digeser & dikecilkan */
+  #env { bottom:44px; right:12px; width:250px; max-height:45%; overflow:auto; }
+  #env h2 { display:flex; justify-content:space-between; align-items:center;
+            cursor:grab; user-select:none; touch-action:none; }
+  #env h2:active { cursor:grabbing; }
+  #env h2 button { width:auto; margin:0; padding:0 9px; }
+  #env.min #envBody { display:none; }
+  #env.min h2 { margin-bottom:0; }
+  @media (max-width:640px){ #env{ left:12px; right:12px; width:auto; } }
 </style>
 </head>
 <body>
@@ -62,7 +70,7 @@
 <div id="tip" class="panel"></div>
 
 <div id="env" class="panel">
-  <h2>Kondisi lingkungan KIPP</h2>
+  <h2 id="envHead"><span>Kondisi lingkungan KIPP</span><button id="envMin" title="Kecilkan / besarkan">–</button></h2>
   <div id="envBody">Memuat data…</div>
 </div>
 
@@ -348,6 +356,30 @@ async function updateEnv(marker) {
   marker.point.color = Cesium.Color.fromCssColorString(info.c);
   marker.label.text = `AQI ${aqiVal ?? '-'} · ${w.status === 'fulfilled' ? w.value.current.temperature_2m + '°C' : '-'}`;
 }
+
+/* Panel lingkungan: bisa digeser & dikecilkan */
+(function () {
+  const p = $('env'), h = $('envHead'), btn = $('envMin');
+  let dx = 0, dy = 0, drag = false;
+  h.addEventListener('pointerdown', e => {
+    if (e.target === btn) return;
+    const r = p.getBoundingClientRect();
+    p.style.width = r.width + 'px'; p.style.left = r.left + 'px'; p.style.top = r.top + 'px';
+    p.style.right = 'auto'; p.style.bottom = 'auto';
+    dx = e.clientX - r.left; dy = e.clientY - r.top; drag = true;
+    h.setPointerCapture(e.pointerId);
+  });
+  h.addEventListener('pointermove', e => {
+    if (!drag) return;
+    p.style.left = Math.min(Math.max(0, e.clientX - dx), innerWidth - 60) + 'px';
+    p.style.top  = Math.min(Math.max(0, e.clientY - dy), innerHeight - 40) + 'px';
+  });
+  h.addEventListener('pointerup', () => { drag = false; });
+  btn.addEventListener('click', () => {
+    p.classList.toggle('min');
+    btn.textContent = p.classList.contains('min') ? '+' : '–';
+  });
+})();
 
 main();
 </script>
